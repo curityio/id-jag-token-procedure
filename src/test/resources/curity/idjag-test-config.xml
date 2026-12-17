@@ -1,0 +1,279 @@
+<!--
+  Configuration for the integration tests. Loaded from /opt/idsvr/etc/init/ during the unattended installation,
+  together with the keys that installation generates (default-signing-key, default-signature-verification-key).
+
+  The runtime listens on plain HTTP; this is a test fixture only.
+-->
+<config xmlns="http://tail-f.com/ns/config/1.0">
+  <environments xmlns="https://curity.se/ns/conf/base">
+    <environment>
+      <base-url>http://localhost:8443</base-url>
+      <services>
+        <service-role>
+          <id>default</id>
+          <protocol>http</protocol>
+          <endpoints>authentication-service-anonymous</endpoints>
+          <endpoints>authentication-service-authentication</endpoints>
+          <endpoints>token-service-anonymous</endpoints>
+          <endpoints>token-service-authorize</endpoints>
+          <endpoints>token-service-introspect</endpoints>
+          <endpoints>token-service-token</endpoints>
+        </service-role>
+      </services>
+    </environment>
+  </environments>
+
+  <profiles xmlns="https://curity.se/ns/conf/base">
+    <profile>
+      <id>authentication-service</id>
+      <type xmlns:auth="https://curity.se/ns/conf/profile/authentication">auth:authentication-service</type>
+      <expose-detailed-error-messages/>
+      <settings>
+        <authentication-service xmlns="https://curity.se/ns/conf/profile/authentication">
+          <authenticators>
+            <authenticator>
+              <id>username</id>
+              <username xmlns="https://curity.se/ns/ext-conf/username"/>
+            </authenticator>
+          </authenticators>
+          <protocols>
+            <protocol>
+              <id>default-simple-protocol</id>
+              <simple-api/>
+            </protocol>
+          </protocols>
+        </authentication-service>
+      </settings>
+      <endpoints>
+        <endpoint>
+          <id>authentication-service-anonymous</id>
+          <uri>/authn/anonymous</uri>
+          <endpoint-kind>auth-anonymous</endpoint-kind>
+        </endpoint>
+        <endpoint>
+          <id>authentication-service-authentication</id>
+          <uri>/authn/authentication</uri>
+          <endpoint-kind>auth-authentication</endpoint-kind>
+        </endpoint>
+      </endpoints>
+    </profile>
+
+    <profile>
+      <id>token-service</id>
+      <type xmlns:as="https://curity.se/ns/conf/profile/oauth">as:oauth-service</type>
+      <expose-detailed-error-messages/>
+      <settings>
+        <authorization-server xmlns="https://curity.se/ns/conf/profile/oauth">
+          <client-authentication>
+            <basic-and-form-post>true</basic-and-form-post>
+          </client-authentication>
+          <authentication-service>
+            <authentication-profile>authentication-service</authentication-profile>
+          </authentication-service>
+          <client-capabilities>
+            <code/>
+            <introspection/>
+            <oauth-token-exchange/>
+            <assertion>
+              <asymmetrically-signed-jwt>
+                <signature-algorithm>RS256</signature-algorithm>
+              </asymmetrically-signed-jwt>
+            </assertion>
+          </client-capabilities>
+          <scopes>
+            <scope>
+              <id>openid</id>
+            </scope>
+            <scope>
+              <id>offline_access</id>
+            </scope>
+            <scope>
+              <id>read</id>
+            </scope>
+            <scope>
+              <id>write</id>
+            </scope>
+          </scopes>
+          <openid-connect>
+            <expose-metadata>
+              <token-endpoint>
+                <endpoint>token-service-token</endpoint>
+              </token-endpoint>
+            </expose-metadata>
+          </openid-connect>
+
+          <token-procedure-plugins>
+            <token-procedure-plugin>
+              <id>id-jag</id>
+              <id-jag xmlns="https://curity.se/ns/ext-conf/id-jag">
+                <metadata-url>http://localhost:8443/oauth/v2/oauth-anonymous/.well-known/openid-configuration</metadata-url>
+                <http-client>
+                  <id>idjag-http-client</id>
+                </http-client>
+                <allow-http>true</allow-http>
+                <signing-key>
+                  <id>default-signing-key</id>
+                </signing-key>
+                <id-jag-lifetime>120</id-jag-lifetime>
+                <refresh-token-introspection>
+                  <client-id>introspection-client</client-id>
+                  <client-secret>introspection-secret</client-secret>
+                </refresh-token-introspection>
+
+                <!-- No restrictions, all optional claims. -->
+                <resource-authorization-servers>
+                  <issuer>https://ras-open.example.com/</issuer>
+                  <require-client-mapping>false</require-client-mapping>
+                  <include-email>true</include-email>
+                  <include-subject-identifier>true</include-subject-identifier>
+                </resource-authorization-servers>
+
+                <!-- Every restriction the plugin supports. -->
+                <resource-authorization-servers>
+                  <issuer>https://ras-strict.example.com</issuer>
+                  <resources>https://api.strict.example.com/mcp</resources>
+                  <resources>https://api.strict.example.com/other</resources>
+                  <require-resource>true</require-resource>
+                  <allowed-scopes>read</allowed-scopes>
+                  <allowed-scopes>write</allowed-scopes>
+                  <client-mappings>
+                    <client-id>idjag-client</client-id>
+                    <resource-authorization-server-client-id>strict-ras-client-id</resource-authorization-server-client-id>
+                  </client-mappings>
+                  <require-client-mapping>true</require-client-mapping>
+                </resource-authorization-servers>
+
+                <!-- This server, so that issued ID-JAGs can be redeemed with the native JWT assertion grant. -->
+                <resource-authorization-servers>
+                  <issuer>http://localhost:8443/oauth/v2/oauth-anonymous</issuer>
+                  <client-mappings>
+                    <client-id>idjag-client</client-id>
+                    <resource-authorization-server-client-id>redeem-client</resource-authorization-server-client-id>
+                  </client-mappings>
+                </resource-authorization-servers>
+              </id-jag>
+            </token-procedure-plugin>
+          </token-procedure-plugins>
+
+          <client-store>
+            <config-backed>
+              <client>
+                <id>idjag-client</id>
+                <secret>idjag-client-secret</secret>
+                <redirect-uris>http://client.example.com/callback</redirect-uris>
+                <scope>openid</scope>
+                <scope>offline_access</scope>
+                <scope>read</scope>
+                <scope>write</scope>
+                <user-authentication>
+                  <allowed-authenticators>username</allowed-authenticators>
+                </user-authentication>
+                <capabilities>
+                  <code/>
+                  <oauth-token-exchange/>
+                </capabilities>
+              </client>
+              <client>
+                <id>other-client</id>
+                <secret>other-client-secret</secret>
+                <redirect-uris>http://other.example.com/callback</redirect-uris>
+                <scope>openid</scope>
+                <scope>offline_access</scope>
+                <user-authentication>
+                  <allowed-authenticators>username</allowed-authenticators>
+                </user-authentication>
+                <capabilities>
+                  <code/>
+                  <oauth-token-exchange/>
+                </capabilities>
+              </client>
+              <client>
+                <id>introspection-client</id>
+                <secret>introspection-secret</secret>
+                <capabilities>
+                  <introspection/>
+                </capabilities>
+              </client>
+              <client>
+                <id>redeem-client</id>
+                <secret>redeem-client-secret</secret>
+                <scope>read</scope>
+                <scope>write</scope>
+                <capabilities>
+                  <assertion>
+                    <jwt>
+                      <trust>
+                        <issuer>http://localhost:8443/oauth/v2/oauth-anonymous</issuer>
+                        <asymmetric-signing-key>default-signature-verification-key</asymmetric-signing-key>
+                      </trust>
+                    </jwt>
+                  </assertion>
+                </capabilities>
+              </client>
+            </config-backed>
+          </client-store>
+        </authorization-server>
+      </settings>
+      <endpoints>
+        <endpoint>
+          <id>token-service-anonymous</id>
+          <uri>/oauth/v2/oauth-anonymous</uri>
+          <endpoint-kind>oauth-anonymous</endpoint-kind>
+        </endpoint>
+        <endpoint>
+          <id>token-service-authorize</id>
+          <uri>/oauth/v2/oauth-authorize</uri>
+          <endpoint-kind>oauth-authorize</endpoint-kind>
+        </endpoint>
+        <endpoint>
+          <id>token-service-introspect</id>
+          <uri>/oauth/v2/oauth-introspect</uri>
+          <endpoint-kind>oauth-introspect</endpoint-kind>
+        </endpoint>
+        <endpoint>
+          <id>token-service-token</id>
+          <uri>/oauth/v2/oauth-token</uri>
+          <endpoint-kind>oauth-token</endpoint-kind>
+          <token-endpoint-procedures>
+            <flow>oauth-token-oauth-token-exchange</flow>
+            <token-procedure-plugin xmlns="https://curity.se/ns/conf/profile/oauth">id-jag</token-procedure-plugin>
+          </token-endpoint-procedures>
+        </endpoint>
+      </endpoints>
+      <token-issuers>
+        <default-token-issuer>
+          <jwt-issuer-settings>
+            <signing-key-id>default-signing-key</signing-key-id>
+          </jwt-issuer-settings>
+          <access-token-as-jwt/>
+          <default-data-source>default-datasource</default-data-source>
+        </default-token-issuer>
+      </token-issuers>
+    </profile>
+  </profiles>
+
+  <facilities xmlns="https://curity.se/ns/conf/base">
+    <http>
+      <client>
+        <id>idjag-http-client</id>
+      </client>
+    </http>
+    <data-sources>
+      <data-source>
+        <id>default-datasource</id>
+        <jdbc xmlns="https://curity.se/ns/ext-conf/jdbc">
+          <connection-string>jdbc:hsqldb:file:${se.curity:identity-server:db};ifexists=true;hsqldb.lock_file=false</connection-string>
+          <standard-credentials-mode/>
+          <driver>org.hsqldb.jdbc.JDBCDriver</driver>
+          <username>SA</username>
+          <password/>
+        </jdbc>
+      </data-source>
+    </data-sources>
+    <caching-services>
+      <default-caching-service>
+        <data-source>default-datasource</data-source>
+      </default-caching-service>
+    </caching-services>
+  </facilities>
+</config>

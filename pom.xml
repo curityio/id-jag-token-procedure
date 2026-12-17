@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>io.curity.identityserver.plugin</groupId>
+    <artifactId>id-jag-token-procedure</artifactId>
+    <version>1.0.0</version>
+    <packaging>jar</packaging>
+
+    <name>Curity ID-JAG Issuance Token Procedure</name>
+    <description>
+        Token procedure plugin that issues Identity Assertion JWT Authorization Grants (ID-JAG,
+        draft-ietf-oauth-identity-assertion-authz-grant) through RFC 8693 token exchange.
+    </description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.release>21</maven.compiler.release>
+        <!-- 11.5 is the first SDK where a procedure can report an exact OAuth error code
+             (ExceptionFactory#badRequestException(String, String, boolean)). -->
+        <project.curityVersion>11.5.1</project.curityVersion>
+        <project.slf4jVersion>2.0.12</project.slf4jVersion>
+        <project.jose4jVersion>0.9.6</project.jose4jVersion>
+        <project.junitVersion>5.10.2</project.junitVersion>
+        <project.testcontainersVersion>2.0.5</project.testcontainersVersion>
+        <project.surefireVersion>3.5.4</project.surefireVersion>
+    </properties>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.14.0</version>
+                <configuration>
+                    <release>${maven.compiler.release}</release>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>${project.surefireVersion}</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <version>3.8.1</version>
+                <executions>
+                    <execution>
+                        <id>copy-dependencies</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>copy-dependencies</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/${project.artifactId}</outputDirectory>
+                            <includeScope>runtime</includeScope>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+
+    <dependencies>
+        <dependency>
+            <groupId>se.curity.identityserver</groupId>
+            <artifactId>identityserver.sdk</artifactId>
+            <version>${project.curityVersion}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+            <version>${project.slf4jVersion}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.bitbucket.b_c</groupId>
+            <artifactId>jose4j</artifactId>
+            <version>${project.jose4jVersion}</version>
+            <exclusions>
+                <!-- Provided by the Curity Identity Server. -->
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-api</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${project.junitVersion}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers</artifactId>
+            <version>${project.testcontainersVersion}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-simple</artifactId>
+            <version>${project.slf4jVersion}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <profiles>
+        <!--
+            Integration tests against a Curity Identity Server container with the packaged plugin installed:
+
+                CURITY_LICENSE_FILE=/path/to/license.json mvn verify -Pintegration-tests
+
+            Needs Docker. Uses curity.azurecr.io/curity/idsvr:latest unless CURITY_IMAGE is set.
+        -->
+        <profile>
+            <id>integration-tests</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-failsafe-plugin</artifactId>
+                        <version>${project.surefireVersion}</version>
+                        <configuration>
+                            <systemPropertyVariables>
+                                <project.basedir>${project.basedir}</project.basedir>
+                                <org.slf4j.simpleLogger.log.idsvr>info</org.slf4j.simpleLogger.log.idsvr>
+                                <org.slf4j.simpleLogger.log.org.testcontainers>info</org.slf4j.simpleLogger.log.org.testcontainers>
+                                <org.slf4j.simpleLogger.showDateTime>true</org.slf4j.simpleLogger.showDateTime>
+                            </systemPropertyVariables>
+                        </configuration>
+                        <executions>
+                            <execution>
+                                <goals>
+                                    <goal>integration-test</goal>
+                                    <goal>verify</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+</project>
