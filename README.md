@@ -1,5 +1,8 @@
 # ID-JAG Issuance Token Procedure Plugin
 
+[![Quality](https://img.shields.io/badge/quality-demo-red)](https://curity.io/resources/code-examples/status/)
+[![Availability](https://img.shields.io/badge/availability-source-blue)](https://curity.io/resources/code-examples/status/)
+
 A token procedure plugin for the Curity Identity Server that issues **Identity Assertion JWT Authorization Grants**
 (ID-JAG, [draft-ietf-oauth-identity-assertion-authz-grant-06](https://datatracker.ietf.org/doc/draft-ietf-oauth-identity-assertion-authz-grant/))
 from the RFC 8693 token exchange flow. It implements the **IdP** role: a client exchanges an identity assertion from
