@@ -205,8 +205,9 @@ public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchang
         throw IdJagException.invalidRequest("Unsupported subject_token_type");
     }
 
-    // The token profile publishes every signing key in its JWKS, with the External ID of the key as kid. A
-    // resource authorization server selects the verification key by kid, so the key must have one.
+    // The JWKS of the token profile publishes a key with getExternalId() as kid: the External ID of the key, or
+    // when it has none, an ID the server derives from the public key. So this is the kid a resource authorization
+    // server finds the key under, whether or not the key has an External ID.
     private IdJagSigner signer()
     {
         AsymmetricSigningCryptoStore signingKey = _config.getSigningKey();
@@ -214,7 +215,7 @@ public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchang
 
         if (keyId == null || keyId.isBlank())
         {
-            _logger.error("The ID-JAG signing key has no External ID, which is needed as kid");
+            _logger.error("The server provided no key ID for the ID-JAG signing key");
             throw _exceptionFactory.internalServerException(ErrorCode.CONFIGURATION_ERROR,
                     "Invalid ID-JAG configuration");
         }

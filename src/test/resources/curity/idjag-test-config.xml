@@ -1,7 +1,6 @@
 <!--
   Configuration for the integration tests. Loaded from /opt/idsvr/etc/init/ during the unattended installation,
   together with the keys that installation generates (default-signing-key, default-signature-verification-key).
-  default-signing-key gets an External ID here, which the plugin requires of its signing key.
 
   The runtime listens on plain HTTP; this is a test fixture only.
 -->
@@ -275,15 +274,6 @@
   </profiles>
 
   <facilities xmlns="https://curity.se/ns/conf/base">
-    <crypto>
-      <signing-keys>
-        <!-- Merged into the key that the installation generates. The External ID is the kid of ID-JAGs. -->
-        <signing-key>
-          <id>default-signing-key</id>
-          <external-id>idjag-test-key</external-id>
-        </signing-key>
-      </signing-keys>
-    </crypto>
     <data-sources>
       <data-source>
         <id>default-datasource</id>

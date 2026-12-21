@@ -97,7 +97,7 @@ token endpoint itself.
 Header:
 
 ```json
-{ "typ": "oauth-id-jag+jwt", "alg": "RS256", "kid": "<External ID of the signing key>" }
+{ "typ": "oauth-id-jag+jwt", "alg": "RS256", "kid": "<kid of the signing key in the JWKS>" }
 ```
 
 | Claim                     | Value |
@@ -120,7 +120,7 @@ Header:
 | `id-token-introspecter` | A custom token issuer of the token profile with issuer type `jwt` and purpose `id_token`, used to validate ID tokens. It verifies with its own signing key, so give it the key the profile signs ID tokens with. |
 | `refresh-token-introspecter` | Optional. A custom token issuer with issuer type `opaque` and purpose `refresh_token`, used to validate refresh tokens. Give it the data source the profile stores refresh tokens in. Enables refresh tokens as subject token. |
 | `issuer` | Optional `iss` of ID-JAGs. Defaults to the `iss` of the subject token, which is the issuer of the token profile. Set it when the profile has additional issuers, so that ID-JAGs always get the current one. |
-| `signing-key` | Signing key for ID-JAGs. **It must have an External ID**, which becomes the `kid` of ID-JAGs; without one, issuance fails. The token profile publishes every signing key in its JWKS, with the External ID as `kid`. |
+| `signing-key` | Signing key for ID-JAGs. **It must be the signing key of a JWT token issuer of the token profile**, for example the custom ID token issuer of `id-token-introspecter`, because the profile's JWKS only has those keys. Otherwise resource authorization servers cannot verify ID-JAGs. The `kid` is the one the JWKS publishes the key under: its External ID, or an ID derived from the key when it has none. |
 | `signing-algorithm` | `RS256` (default), `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384` or `ES512`. RS256 is mandatory to implement for resource authorization servers. |
 | `id-jag-lifetime` | ID-JAG lifetime in seconds (default 300). |
 | `resource-authorization-servers` | List of trusted resource authorization servers, see below. |

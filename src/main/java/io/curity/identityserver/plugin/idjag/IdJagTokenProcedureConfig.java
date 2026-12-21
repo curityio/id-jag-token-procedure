@@ -54,9 +54,9 @@ public interface IdJagTokenProcedureConfig extends Configuration
 
     // ------------------------------------------------------------------ signing
 
-    @Description("Key used to sign ID-JAGs. The token profile publishes it in its JWKS with the key's External ID "
-            + "as kid. The key must have an External ID, since that is the kid in the ID-JAG header that resource "
-            + "authorization servers select the verification key by.")
+    @Description("Key used to sign ID-JAGs. Resource authorization servers find it in the JWKS of the token "
+            + "profile, which only has the signing keys of the profile's JWT token issuers. Use the key of one of "
+            + "them, such as the custom ID token issuer of id-token-introspecter.")
     AsymmetricSigningCryptoStore getSigningKey();
 
     @Description("JWS algorithm for ID-JAGs. RS256 is mandatory to implement for every resource authorization "
