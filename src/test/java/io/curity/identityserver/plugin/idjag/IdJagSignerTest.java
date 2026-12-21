@@ -30,7 +30,7 @@ class IdJagSignerTest
             Clock.fixed(NOW, ZoneOffset.UTC));
     private final TestConfig.Server _server = new TestConfig.Server(RAS);
 
-    private final SubjectInfo _subject = new SubjectInfo("alice",
+    private final SubjectInfo _subject = new SubjectInfo(Keys.ISSUER, "alice",
             Map.of("auth_time", 1_700_000_000L, "acr", "pwd"), "alice@example.com");
 
     @Test

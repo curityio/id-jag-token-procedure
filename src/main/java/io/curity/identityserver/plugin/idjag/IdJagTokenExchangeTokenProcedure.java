@@ -22,24 +22,16 @@ import org.slf4j.LoggerFactory;
 import se.curity.identityserver.sdk.Nullable;
 import se.curity.identityserver.sdk.data.tokens.DPoPProof;
 import se.curity.identityserver.sdk.errors.ErrorCode;
-import se.curity.identityserver.sdk.http.HttpRequest;
-import se.curity.identityserver.sdk.http.HttpResponse;
 import se.curity.identityserver.sdk.oauth.OAuthClient;
 import se.curity.identityserver.sdk.procedure.token.OAuthTokenExchangeTokenProcedure;
 import se.curity.identityserver.sdk.procedure.token.context.OAuthTokenExchangeUnInitializedTokenProcedurePluginContext;
 import se.curity.identityserver.sdk.service.ExceptionFactory;
-import se.curity.identityserver.sdk.service.HttpClient;
 import se.curity.identityserver.sdk.service.crypto.AsymmetricSigningCryptoStore;
 import se.curity.identityserver.sdk.web.Request;
 import se.curity.identityserver.sdk.web.ResponseModel;
 
-import java.io.IOException;
-import java.net.URI;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.security.PublicKey;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
@@ -53,9 +45,10 @@ import java.util.Map;
  * Issues an Identity Assertion JWT Authorization Grant (ID-JAG) in response to an RFC 8693 token exchange request,
  * as the IdP of draft-ietf-oauth-identity-assertion-authz-grant (section 4.3).
  *
- * <p>Accepted subject tokens are ID tokens issued by this server to the requesting client and, when an
- * introspection client is configured, refresh tokens issued by this server to the requesting client. Access tokens
- * are never accepted, as the draft requires.
+ * <p>Accepted subject tokens are ID tokens issued by this server to the requesting client and, when a refresh
+ * token introspecter is configured, refresh tokens issued by this server to the requesting client. Both are
+ * validated with the introspecters of custom token issuers of the token profile. Access tokens are never accepted,
+ * as the draft requires.
  */
 public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchangeTokenProcedure
 {
@@ -65,20 +58,13 @@ public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchang
 
     private static final Logger _logger = LoggerFactory.getLogger(IdJagTokenExchangeTokenProcedure.class);
 
-    private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(10);
-    private static final long MAX_RESPONSE_SIZE = 1024 * 1024;
-
     private final IdJagTokenProcedureConfig _config;
     private final ExceptionFactory _exceptionFactory;
-    private final HttpClient _httpClient;
-    private final ProviderMetadata _metadata;
 
     public IdJagTokenExchangeTokenProcedure(IdJagTokenProcedureConfig config)
     {
         _config = config;
         _exceptionFactory = config.getExceptionFactory();
-        _httpClient = config.getHttpClient();
-        _metadata = ProviderMetadata.forUrl(config.getMetadataUrl());
     }
 
     @Override
@@ -134,8 +120,6 @@ public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchang
             throw IdJagException.invalidRequest("authorization_details is not supported");
         }
 
-        requireSecureMetadataUrl();
-
         GrantPolicy.Grant grant = new GrantPolicy(_config.getResourceAuthorizationServers()).evaluate(
                 request.getFormParameterValues("audience"),
                 request.getFormParameterValues("resource"),
@@ -144,15 +128,13 @@ public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchang
 
         @Nullable String dpopJwkThumbprint = dpopJwkThumbprintOf(context.getDPoPProof());
 
+        SubjectInfo subject = validateSubjectToken(context, client.getId(), dpopJwkThumbprint);
+        String issuer = _config.getIssuer().orElse(subject.issuer());
+
         try
         {
-            SubjectInfo subject = validateSubjectToken(context, client.getId(), dpopJwkThumbprint);
-            ProviderMetadata.Snapshot metadata = _metadata.get(this::get, metadataCacheTime());
-
-            requirePublicSubjects(metadata);
-
-            IdJagSigner.SignedIdJag idJag = signer(metadata).sign(
-                    metadata.issuer(),
+            IdJagSigner.SignedIdJag idJag = signer().sign(
+                    issuer,
                     subject,
                     grant,
                     dpopJwkThumbprint,
@@ -165,12 +147,6 @@ public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchang
                     grant.scope(), context.getSubjectTokenType(), dpopJwkThumbprint != null);
 
             return ResponseModel.mapResponseModel(response(idJag, grant));
-        }
-        catch (IOException e)
-        {
-            _logger.error("Could not issue an ID-JAG: {}", e.getMessage(), e);
-            throw _exceptionFactory.internalServerException(ErrorCode.EXTERNAL_SERVICE_ERROR,
-                    "Could not issue the ID-JAG");
         }
         catch (JoseException e)
         {
@@ -199,7 +175,7 @@ public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchang
 
     private SubjectInfo validateSubjectToken(OAuthTokenExchangeUnInitializedTokenProcedurePluginContext context,
                                              String clientId,
-                                             @Nullable String dpopJwkThumbprint) throws IOException
+                                             @Nullable String dpopJwkThumbprint)
     {
         @Nullable String subjectToken = context.getSubjectTokenValue();
         @Nullable String subjectTokenType = context.getSubjectTokenType();
@@ -209,70 +185,38 @@ public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchang
             throw IdJagException.invalidRequest("subject_token and subject_token_type are required");
         }
 
-        return switch (subjectTokenType)
+        if (ID_TOKEN_TYPE.equals(subjectTokenType))
         {
-            case ID_TOKEN_TYPE -> new IdTokenValidator(_config.getClockSkew(), _config.getRequireIdTokenPurpose())
-                    .validate(subjectToken, clientId, new IdTokenValidator.KeySource()
-                    {
-                        @Override
-                        public ProviderMetadata.Snapshot current() throws IOException
-                        {
-                            return _metadata.get(IdJagTokenExchangeTokenProcedure.this::get, metadataCacheTime());
-                        }
-
-                        @Override
-                        public ProviderMetadata.Snapshot refreshed() throws IOException
-                        {
-                            return _metadata.refresh(IdJagTokenExchangeTokenProcedure.this::get);
-                        }
-                    });
-
-            case REFRESH_TOKEN_TYPE -> validateRefreshToken(context, subjectToken, clientId, dpopJwkThumbprint);
-
-            default -> throw IdJagException.invalidRequest("Unsupported subject_token_type");
-        };
-    }
-
-    private SubjectInfo validateRefreshToken(OAuthTokenExchangeUnInitializedTokenProcedurePluginContext context,
-                                             String refreshToken,
-                                             String clientId,
-                                             @Nullable String dpopJwkThumbprint) throws IOException
-    {
-        var introspection = _config.getRefreshTokenIntrospection().orElseThrow(
-                () -> IdJagException.invalidRequest("Unsupported subject_token_type"));
-
-        @Nullable String introspectionEndpoint = _metadata.get(this::get, metadataCacheTime())
-                .introspectionEndpoint();
-
-        if (introspectionEndpoint == null)
-        {
-            throw new IOException("The metadata has no introspection_endpoint, so refresh tokens cannot be validated");
+            return new IdTokenValidator(Clock.systemUTC())
+                    .validate(subjectToken, clientId, _config.getIdTokenIntrospecter());
         }
 
-        var proof = new RefreshTokenValidator.Proof(dpopJwkThumbprint,
-                certificateThumbprintOf(context.getRequest()));
+        var refreshTokenIntrospecter = _config.getRefreshTokenIntrospecter();
 
-        return new RefreshTokenValidator(introspection.getClientId(), introspection.getClientSecret(), this::post)
-                .validate(refreshToken, clientId, proof, introspectionEndpoint);
+        if (REFRESH_TOKEN_TYPE.equals(subjectTokenType) && refreshTokenIntrospecter.isPresent())
+        {
+            var proof = new RefreshTokenValidator.Proof(dpopJwkThumbprint,
+                    certificateThumbprintOf(context.getRequest()));
+
+            return new RefreshTokenValidator(Clock.systemUTC())
+                    .validate(subjectToken, clientId, proof, refreshTokenIntrospecter.get());
+        }
+
+        throw IdJagException.invalidRequest("Unsupported subject_token_type");
     }
 
-    private IdJagSigner signer(ProviderMetadata.Snapshot metadata) throws IOException
+    // The token profile publishes every signing key in its JWKS, with the External ID of the key as kid. A
+    // resource authorization server selects the verification key by kid, so the key must have one.
+    private IdJagSigner signer()
     {
         AsymmetricSigningCryptoStore signingKey = _config.getSigningKey();
-        PublicKey publicKey = signingKey.getCertificates().getFirst().getPublicKey();
+        @Nullable String keyId = signingKey.getExternalId();
 
-        @Nullable String keyId = metadata.keyIdOf(publicKey);
-
-        if (keyId == null)
+        if (keyId == null || keyId.isBlank())
         {
-            keyId = _metadata.refresh(this::get).keyIdOf(publicKey);
-        }
-
-        if (keyId == null)
-        {
-            _logger.error("The ID-JAG signing key is not published with a kid at {}", metadata.jwksUri());
+            _logger.error("The ID-JAG signing key has no External ID, which is needed as kid");
             throw _exceptionFactory.internalServerException(ErrorCode.CONFIGURATION_ERROR,
-                    "The ID-JAG signing key is not published");
+                    "Invalid ID-JAG configuration");
         }
 
         try
@@ -284,40 +228,8 @@ public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchang
         {
             _logger.error("Invalid ID-JAG signing configuration: {}", e.getMessage());
             throw _exceptionFactory.internalServerException(ErrorCode.CONFIGURATION_ERROR,
-                    "Invalid ID-JAG signing configuration");
-        }
-    }
-
-    // The JWKS and the introspection endpoint have the origin of the issuer, which has the origin of this URL.
-    private void requireSecureMetadataUrl()
-    {
-        if (!_config.getAllowHttp() && !_config.getMetadataUrl().regionMatches(true, 0, "https://", 0, 8))
-        {
-            _logger.error("The metadata-url {} does not use HTTPS and allow-http is not enabled",
-                    _config.getMetadataUrl());
-            throw _exceptionFactory.internalServerException(ErrorCode.CONFIGURATION_ERROR,
                     "Invalid ID-JAG configuration");
         }
-    }
-
-    // Section 5.2: the sub of an ID-JAG must be the one the resource authorization server gets for the user, the
-    // same whichever client asks. A pairwise sub is specific to the client and cannot be turned back into the
-    // user ID, and a plugin cannot read which clients use them. A profile that requires them for every client is
-    // the one case that shows, in the metadata.
-    private void requirePublicSubjects(ProviderMetadata.Snapshot metadata)
-    {
-        if (metadata.pairwiseRequired())
-        {
-            _logger.error("ID-JAGs cannot be issued: the token profile requires pairwise subject identifiers, "
-                    + "which this plugin does not support");
-            throw _exceptionFactory.internalServerException(ErrorCode.CONFIGURATION_ERROR,
-                    "Invalid ID-JAG configuration");
-        }
-    }
-
-    private Duration metadataCacheTime()
-    {
-        return Duration.ofSeconds(_config.getMetadataCacheTime());
     }
 
     // ------------------------------------------------------------------ request helpers
@@ -382,54 +294,5 @@ public final class IdJagTokenExchangeTokenProcedure implements OAuthTokenExchang
             _logger.warn("Could not compute the client certificate thumbprint", e);
             return null;
         }
-    }
-
-    // ------------------------------------------------------------------ HTTP
-
-    private String get(String url) throws IOException
-    {
-        return send(_httpClient.request(URI.create(url))
-                .accept("application/json")
-                .timeout(HTTP_TIMEOUT)
-                .maxResponseSize(MAX_RESPONSE_SIZE)
-                .get(), url);
-    }
-
-    private String post(String url, String form, String clientId, String clientSecret) throws IOException
-    {
-        // RFC 6749 section 2.3.1: the client ID and secret are form-encoded before basic authentication.
-        String credentials = URLEncoder.encode(clientId, StandardCharsets.UTF_8) + ":"
-                + URLEncoder.encode(clientSecret, StandardCharsets.UTF_8);
-
-        return send(_httpClient.request(URI.create(url))
-                .accept("application/json")
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", "Basic "
-                        + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)))
-                .timeout(HTTP_TIMEOUT)
-                .maxResponseSize(MAX_RESPONSE_SIZE)
-                .body(HttpRequest.fromString(form, StandardCharsets.UTF_8))
-                .post(), url);
-    }
-
-    private static String send(HttpRequest request, String url) throws IOException
-    {
-        HttpResponse response;
-
-        try
-        {
-            response = request.response();
-        }
-        catch (RuntimeException e)
-        {
-            throw new IOException("Request to " + url + " failed: " + e.getMessage(), e);
-        }
-
-        if (response.statusCode() != 200)
-        {
-            throw new IOException("HTTP " + response.statusCode() + " from " + url);
-        }
-
-        return response.body(HttpResponse.asString());
     }
 }

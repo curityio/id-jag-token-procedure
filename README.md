@@ -37,30 +37,35 @@ grant_type=urn:ietf:params:oauth:grant-type:token-exchange
 | `audience`             | Required, exactly once. Must equal the issuer of a configured resource authorization server (exact string comparison). Becomes `aud`. |
 | `resource`             | Optional, may be repeated. Absolute URIs without fragment. When the resource authorization server has a list of resources, each must be on it. Copied unchanged into `resource`. |
 | `scope`                | Optional. Narrowed to the allowed scopes of the resource authorization server, when configured. Becomes `scope`. |
-| `subject_token_type`   | `urn:ietf:params:oauth:token-type:id_token`, or `urn:ietf:params:oauth:token-type:refresh_token` when refresh token introspection is configured. |
+| `subject_token_type`   | `urn:ietf:params:oauth:token-type:id_token`, or `urn:ietf:params:oauth:token-type:refresh_token` when `refresh-token-introspecter` is configured. |
 | `actor_token`, `authorization_details` | Not supported, rejected with `invalid_request`. |
 
 The client must be confidential and is authenticated by the token endpoint.
 
 ### Subject Token Validation
 
-**ID token** (always accepted). The token must:
+Subject tokens are validated in the server, with the introspecters of custom token issuers of the token profile
+(see [Configuration](#configuration)). The plugin makes no HTTP requests.
 
-- be signed with a key in this server's JWKS and issued by this server,
-- have the requesting client as audience (and as `azp` when there are several audiences),
-- not be expired,
-- have no `typ` header, or `JWT`, so that access tokens (`at+jwt`) and ID-JAGs are not accepted,
-- have the claim `purpose` = `id`, which the Curity Identity Server adds to ID tokens, so that its JWT access
-  tokens are not accepted. With `require-id-token-purpose` disabled, a token without the claim is accepted too.
+**ID token** (always accepted). The ID token introspecter checks that the token is signed with its key. The
+plugin then checks that it:
+
+- is not expired,
+- has the requesting client as audience (and as `azp` when there are several audiences),
+- has no `typ` header, or `JWT`, so that access tokens (`at+jwt`) and ID-JAGs are not accepted,
+- has the claim `purpose` = `id`, which the Curity Identity Server adds to ID tokens, so that its JWT access tokens
+  are not accepted.
 
 An ID token stays valid as subject token until it expires, also after the user has logged out. Keep ID token
 lifetimes short.
 
-**Refresh token** (accepted only when `refresh-token-introspection` is configured). The token is introspected at this
-server and must be active, be a refresh token, and be issued to the requesting client. When it is sender-constrained
-(`cnf.jkt` or `cnf.x5t#S256`), the request must use the same DPoP key or client certificate. Note that the Curity
-Identity Server binds the refresh token of a confidential client to the client and not to its DPoP key (RFC 9449
-section 5), so such a refresh token is accepted without a DPoP proof, as at the token endpoint itself.
+**Refresh token** (accepted only when `refresh-token-introspecter` is configured). The refresh token introspecter
+finds the token in its data source, so a revoked or expired token is rejected. The token must have the requesting
+client as its only audience, which is how the Curity Identity Server records the client a refresh token was issued
+to. When it is sender-constrained (`cnf.jkt` or `cnf.x5t#S256`), the request must use the same DPoP key or client
+certificate. Note that the Curity Identity Server binds the refresh token of a confidential client to the client
+and not to its DPoP key (RFC 9449 section 5), so such a refresh token is accepted without a DPoP proof, as at the
+token endpoint itself.
 
 **Access tokens are never accepted**, as section 4.3.3 of the draft requires.
 
@@ -92,12 +97,12 @@ section 5), so such a refresh token is accepted without a DPoP proof, as at the 
 Header:
 
 ```json
-{ "typ": "oauth-id-jag+jwt", "alg": "RS256", "kid": "<kid of the signing key in the JWKS>" }
+{ "typ": "oauth-id-jag+jwt", "alg": "RS256", "kid": "<External ID of the signing key>" }
 ```
 
 | Claim                     | Value |
 |---------------------------|-------|
-| `iss`                     | Issuer from this server's metadata. |
+| `iss`                     | The `issuer` setting, or else the `iss` of the subject token. |
 | `sub`                     | `sub` of the subject token. |
 | `aud`                     | The requested audience, as a single string. |
 | `client_id`               | The client's ID at the resource authorization server (from `client-mappings`), or its ID here. |
@@ -112,22 +117,38 @@ Header:
 
 | Setting | Description |
 |---------|-------------|
-| `metadata-url` | OpenID Provider metadata URL of the token profile that runs the procedure, e.g. `https://idsvr.example.com/oauth/v2/oauth-anonymous/.well-known/openid-configuration`. |
-| `http-client` | HTTP client for metadata, JWKS and introspection. Its truststore must trust this server's TLS certificate. |
-| `allow-http` | Allow a `metadata-url` with plain HTTP (default false). For test systems only. |
-| `metadata-cache-time` | Seconds to cache metadata and JWKS (default 300). An unknown `kid` causes an earlier refresh, at most every 30 seconds. |
-| `clock-skew` | Allowed clock skew in seconds for ID tokens (default 10). |
-| `signing-key` | Signing key for ID-JAGs. **Its public key must be published in the token profile's JWKS with a `kid`**, otherwise issuance fails. |
+| `id-token-introspecter` | A custom token issuer of the token profile with issuer type `jwt` and purpose `id_token`, used to validate ID tokens. It verifies with its own signing key, so give it the key the profile signs ID tokens with. |
+| `refresh-token-introspecter` | Optional. A custom token issuer with issuer type `opaque` and purpose `refresh_token`, used to validate refresh tokens. Give it the data source the profile stores refresh tokens in. Enables refresh tokens as subject token. |
+| `issuer` | Optional `iss` of ID-JAGs. Defaults to the `iss` of the subject token, which is the issuer of the token profile. Set it when the profile has additional issuers, so that ID-JAGs always get the current one. |
+| `signing-key` | Signing key for ID-JAGs. **It must have an External ID**, which becomes the `kid` of ID-JAGs; without one, issuance fails. The token profile publishes every signing key in its JWKS, with the External ID as `kid`. |
 | `signing-algorithm` | `RS256` (default), `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384` or `ES512`. RS256 is mandatory to implement for resource authorization servers. |
 | `id-jag-lifetime` | ID-JAG lifetime in seconds (default 300). |
-| `require-id-token-purpose` | Only accept ID tokens that have `purpose` = `id` (default true). Disable only when a token procedure removes that claim from ID tokens. |
-| `refresh-token-introspection` | Optional `client-id` and `client-secret` of a client with the introspection capability. Enables refresh tokens as subject token. |
 | `resource-authorization-servers` | List of trusted resource authorization servers, see below. |
 
-The metadata is only used when its `issuer` matches `metadata-url` (the URL must be
-`{issuer}/.well-known/openid-configuration`, or the RFC 8414 form) and its `jwks_uri` and `introspection_endpoint`
-have the same scheme, host and port as the issuer. When the metadata cannot be fetched, the cached copy is used for
-at most one more hour, after which requests fail until it can be fetched again.
+The custom token issuers are only used for validation; they do not change how the profile issues tokens. With the
+default token issuers, they look like this:
+
+```xml
+<token-issuers>
+  <custom-token-issuer>
+    <id>idjag-id-tokens</id>
+    <issuer-type>jwt</issuer-type>
+    <purpose-type>id_token</purpose-type>
+    <jwt>
+      <signing-key-id>default-signing-key</signing-key-id>
+    </jwt>
+  </custom-token-issuer>
+  <custom-token-issuer>
+    <id>idjag-refresh-tokens</id>
+    <issuer-type>opaque</issuer-type>
+    <purpose-type>refresh_token</purpose-type>
+    <data-sources>
+      <tokens-data-source-id>default-datasource</tokens-data-source-id>
+    </data-sources>
+  </custom-token-issuer>
+  <default-token-issuer>...</default-token-issuer>
+</token-issuers>
+```
 
 Each resource authorization server has:
 
@@ -170,8 +191,8 @@ customization of the token profile if your clients use it for discovery.
   The `sub` of an ID-JAG is the `sub` of the subject token, so a client with *Use Pairwise Subject Identifiers*
   enabled gets ID-JAGs with its own pairwise identifier, which the resource authorization server will not
   recognize (section 5.2 of the draft requires the identifier that server gets at single sign-on). Do not enable
-  the token exchange capability for such clients. When the token profile has *Require Pairwise Subject Identifiers*
-  enabled, the plugin refuses to issue ID-JAGs.
+  the token exchange capability for such clients, and do not use the plugin in a token profile that has *Require
+  Pairwise Subject Identifiers* enabled.
 - Multi-tenant claims (`tenant`, `aud_tenant`, `aud_sub`).
 - Binding the ID-JAG to an mTLS client certificate (`cnf.x5t#S256`). DPoP binding is supported.
 
@@ -207,7 +228,8 @@ authenticator, so the tests can log users in without a browser. The tests cover:
 - the response and the ID-JAG for ID token and refresh token subject tokens, verified with the published JWKS
 - DPoP binding (`cnf.jkt`), and refresh tokens from a login with DPoP
 - client ID mapping, resource and scope policy per resource authorization server
-- every rejection: access tokens, ID-JAGs, other clients' tokens, tampered or unknown tokens, audience errors
+- every rejection: access tokens, ID-JAGs, other clients' tokens, tampered, unknown or revoked tokens, audience
+  errors
 - redeeming an issued ID-JAG at the same server with the native JWT assertion grant
 
 ## More Information

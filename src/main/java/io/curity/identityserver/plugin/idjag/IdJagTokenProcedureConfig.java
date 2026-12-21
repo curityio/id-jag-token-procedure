@@ -24,8 +24,9 @@ import se.curity.identityserver.sdk.config.annotation.Description;
 import se.curity.identityserver.sdk.config.annotation.ListKey;
 import se.curity.identityserver.sdk.config.annotation.RangeConstraint;
 import se.curity.identityserver.sdk.service.ExceptionFactory;
-import se.curity.identityserver.sdk.service.HttpClient;
 import se.curity.identityserver.sdk.service.crypto.AsymmetricSigningCryptoStore;
+import se.curity.identityserver.sdk.service.introspecter.IdTokenIntrospecter;
+import se.curity.identityserver.sdk.service.introspecter.RefreshTokenIntrospecter;
 
 import java.util.List;
 import java.util.Optional;
@@ -36,36 +37,26 @@ public interface IdJagTokenProcedureConfig extends Configuration
 
     // ------------------------------------------------------------------ this server
 
-    @Description("OpenID Provider metadata URL of the token profile that runs this procedure. It provides the "
-            + "issuer (the iss claim of the ID-JAG), the JWKS used to verify ID tokens presented as subject_token "
-            + "and to find the kid of the signing key, and the introspection endpoint for refresh tokens.")
-    String getMetadataUrl();
+    @Description("Validates ID tokens presented as subject_token: a custom token issuer of the token profile with "
+            + "the id_token purpose. It verifies with its own signing key, so that must be the key the profile signs "
+            + "ID tokens with.")
+    IdTokenIntrospecter getIdTokenIntrospecter();
 
-    @Description("HTTP client used to fetch the metadata, the JWKS and to introspect refresh tokens. Its "
-            + "truststore must trust the server certificate of this Curity Identity Server.")
-    HttpClient getHttpClient();
+    @Description("Validates refresh tokens presented as subject_token: a custom opaque token issuer of the token "
+            + "profile with the refresh_token purpose, using the data source the profile stores refresh tokens in. "
+            + "Refresh tokens are refused when this is not set; ID tokens are always accepted.")
+    Optional<RefreshTokenIntrospecter> getRefreshTokenIntrospecter();
 
-    @Description("Allow a metadata URL that uses plain HTTP. The keys that ID tokens are verified with, and the "
-            + "endpoint that the introspection client secret is sent to, are then not protected in transit. Only "
-            + "for test systems.")
-    @DefaultBoolean(false)
-    boolean getAllowHttp();
-
-    @Description("How long, in seconds, the metadata document and JWKS are cached before they are fetched again. "
-            + "An unknown kid triggers an earlier refresh.")
-    @DefaultLong(300)
-    @RangeConstraint(min = 30, max = 86400)
-    long getMetadataCacheTime();
-
-    @Description("Allowed clock skew, in seconds, when validating an ID token presented as subject_token.")
-    @DefaultLong(10)
-    @RangeConstraint(min = 0, max = 300)
-    long getClockSkew();
+    @Description("Issuer of ID-JAGs (the iss claim). When not set, the issuer of the subject token is used, which "
+            + "is the issuer of the token profile. Set it when the profile has additional issuers, so that ID-JAGs "
+            + "always have the current one.")
+    Optional<String> getIssuer();
 
     // ------------------------------------------------------------------ signing
 
-    @Description("Key used to sign ID-JAGs. Its public key must be published in the JWKS of this server with a "
-            + "kid, since resource authorization servers select the verification key by kid.")
+    @Description("Key used to sign ID-JAGs. The token profile publishes it in its JWKS with the key's External ID "
+            + "as kid. The key must have an External ID, since that is the kid in the ID-JAG header that resource "
+            + "authorization servers select the verification key by.")
     AsymmetricSigningCryptoStore getSigningKey();
 
     @Description("JWS algorithm for ID-JAGs. RS256 is mandatory to implement for every resource authorization "
@@ -78,27 +69,6 @@ public interface IdJagTokenProcedureConfig extends Configuration
     @DefaultLong(300)
     @RangeConstraint(min = 10, max = 3600)
     long getIdJagLifetime();
-
-    // ------------------------------------------------------------------ subject tokens
-
-    @Description("Only accept an ID token as subject_token when it has the claim purpose=id, which the Curity "
-            + "Identity Server adds to the ID tokens it issues. Disable this only when a token procedure removes "
-            + "that claim from ID tokens; tokens with another purpose are rejected either way.")
-    @DefaultBoolean(true)
-    boolean getRequireIdTokenPurpose();
-
-    @Description("Client used to introspect refresh tokens presented as subject_token. It needs the introspection "
-            + "capability. Refresh tokens are refused when this is not set; ID tokens are always accepted.")
-    Optional<RefreshTokenIntrospection> getRefreshTokenIntrospection();
-
-    interface RefreshTokenIntrospection extends Configuration
-    {
-        @Description("Client ID of the introspection client.")
-        String getClientId();
-
-        @Description("Secret of the introspection client.")
-        String getClientSecret();
-    }
 
     // ------------------------------------------------------------------ audiences
 

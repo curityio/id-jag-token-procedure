@@ -18,6 +18,7 @@ package io.curity.identityserver.plugin.idjag;
 
 import se.curity.identityserver.sdk.Nullable;
 
+import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,11 +28,13 @@ import java.util.Map;
  * The end user that a validated subject token identifies, and the claims about the authentication that can be
  * carried over into the ID-JAG.
  *
+ * @param issuer              the iss claim of the subject token
  * @param subject             the sub claim
  * @param authenticationClaims auth_time, acr and amr, when the subject token has them
  * @param email               the email claim, when the subject token has one
  */
-public record SubjectInfo(String subject,
+public record SubjectInfo(String issuer,
+                          String subject,
                           Map<String, Object> authenticationClaims,
                           @Nullable String email)
 {
@@ -42,13 +45,17 @@ public record SubjectInfo(String subject,
         authenticationClaims = Collections.unmodifiableMap(new LinkedHashMap<>(authenticationClaims));
     }
 
-    static SubjectInfo fromClaims(String subject, Map<String, ?> claims)
+    static SubjectInfo fromClaims(String issuer, String subject, Map<String, ?> claims)
     {
         Map<String, Object> authenticationClaims = new LinkedHashMap<>();
 
         if (claims.get("auth_time") instanceof Number authTime)
         {
             authenticationClaims.put("auth_time", authTime.longValue());
+        }
+        else if (claims.get("auth_time") instanceof Instant authTime)
+        {
+            authenticationClaims.put("auth_time", authTime.getEpochSecond());
         }
 
         if (claims.get("acr") instanceof String acr && !acr.isBlank())
@@ -70,6 +77,6 @@ public record SubjectInfo(String subject,
 
         @Nullable String email = claims.get("email") instanceof String e && !e.isBlank() ? e : null;
 
-        return new SubjectInfo(subject, authenticationClaims, email);
+        return new SubjectInfo(issuer, subject, authenticationClaims, email);
     }
 }

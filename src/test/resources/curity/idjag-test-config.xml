@@ -1,6 +1,7 @@
 <!--
   Configuration for the integration tests. Loaded from /opt/idsvr/etc/init/ during the unattended installation,
   together with the keys that installation generates (default-signing-key, default-signature-verification-key).
+  default-signing-key gets an External ID here, which the plugin requires of its signing key.
 
   The runtime listens on plain HTTP; this is a test fixture only.
 -->
@@ -17,6 +18,7 @@
           <endpoints>token-service-anonymous</endpoints>
           <endpoints>token-service-authorize</endpoints>
           <endpoints>token-service-introspect</endpoints>
+          <endpoints>token-service-revoke</endpoints>
           <endpoints>token-service-token</endpoints>
         </service-role>
       </services>
@@ -106,19 +108,16 @@
             <token-procedure-plugin>
               <id>id-jag</id>
               <id-jag xmlns="https://curity.se/ns/ext-conf/id-jag">
-                <metadata-url>http://localhost:8443/oauth/v2/oauth-anonymous/.well-known/openid-configuration</metadata-url>
-                <http-client>
-                  <id>idjag-http-client</id>
-                </http-client>
-                <allow-http>true</allow-http>
                 <signing-key>
                   <id>default-signing-key</id>
                 </signing-key>
                 <id-jag-lifetime>120</id-jag-lifetime>
-                <refresh-token-introspection>
-                  <client-id>introspection-client</client-id>
-                  <client-secret>introspection-secret</client-secret>
-                </refresh-token-introspection>
+                <id-token-introspecter>
+                  <id>idjag-id-tokens</id>
+                </id-token-introspecter>
+                <refresh-token-introspecter>
+                  <id>idjag-refresh-tokens</id>
+                </refresh-token-introspecter>
 
                 <!-- No restrictions, all optional claims. -->
                 <resource-authorization-servers>
@@ -231,6 +230,11 @@
           <endpoint-kind>oauth-introspect</endpoint-kind>
         </endpoint>
         <endpoint>
+          <id>token-service-revoke</id>
+          <uri>/oauth/v2/oauth-revoke</uri>
+          <endpoint-kind>oauth-revoke</endpoint-kind>
+        </endpoint>
+        <endpoint>
           <id>token-service-token</id>
           <uri>/oauth/v2/oauth-token</uri>
           <endpoint-kind>oauth-token</endpoint-kind>
@@ -241,6 +245,24 @@
         </endpoint>
       </endpoints>
       <token-issuers>
+        <!-- For the ID-JAG plugin, which validates subject tokens with the introspecters of custom issuers. They
+             match the default issuers: the same signing key for ID tokens, the same data source for refresh tokens. -->
+        <custom-token-issuer>
+          <id>idjag-id-tokens</id>
+          <issuer-type>jwt</issuer-type>
+          <purpose-type>id_token</purpose-type>
+          <jwt>
+            <signing-key-id>default-signing-key</signing-key-id>
+          </jwt>
+        </custom-token-issuer>
+        <custom-token-issuer>
+          <id>idjag-refresh-tokens</id>
+          <issuer-type>opaque</issuer-type>
+          <purpose-type>refresh_token</purpose-type>
+          <data-sources>
+            <tokens-data-source-id>default-datasource</tokens-data-source-id>
+          </data-sources>
+        </custom-token-issuer>
         <default-token-issuer>
           <jwt-issuer-settings>
             <signing-key-id>default-signing-key</signing-key-id>
@@ -253,11 +275,15 @@
   </profiles>
 
   <facilities xmlns="https://curity.se/ns/conf/base">
-    <http>
-      <client>
-        <id>idjag-http-client</id>
-      </client>
-    </http>
+    <crypto>
+      <signing-keys>
+        <!-- Merged into the key that the installation generates. The External ID is the kid of ID-JAGs. -->
+        <signing-key>
+          <id>default-signing-key</id>
+          <external-id>idjag-test-key</external-id>
+        </signing-key>
+      </signing-keys>
+    </crypto>
     <data-sources>
       <data-source>
         <id>default-datasource</id>

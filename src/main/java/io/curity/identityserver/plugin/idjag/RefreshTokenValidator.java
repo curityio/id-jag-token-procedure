@@ -19,14 +19,17 @@ package io.curity.identityserver.plugin.idjag;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import se.curity.identityserver.sdk.Nullable;
+import se.curity.identityserver.sdk.attribute.ConfirmationAttributes;
+import se.curity.identityserver.sdk.attribute.token.RefreshTokenAttributes;
+import se.curity.identityserver.sdk.service.introspecter.RefreshTokenIntrospecter;
 
-import java.io.IOException;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.util.Map;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 
 /**
- * Validates a refresh token that this server issued, presented as subject_token, by introspecting it (RFC 7662).
+ * Validates a refresh token that this server issued, presented as subject_token, with the
+ * {@link RefreshTokenIntrospecter} of the token profile.
  *
  * <p>Implements section 4.3.3 of draft-ietf-oauth-identity-assertion-authz-grant for refresh tokens: the token must
  * be an active refresh token, issued to the authenticated client, and when it is sender-constrained the request must
@@ -36,107 +39,95 @@ public final class RefreshTokenValidator
 {
     private static final Logger _logger = LoggerFactory.getLogger(RefreshTokenValidator.class);
 
-    private static final String REFRESH_TOKEN = "refresh_token";
-
-    /**
-     * Posts a form to the introspection endpoint with HTTP basic authentication and returns the response body.
-     */
-    @FunctionalInterface
-    public interface Introspector
-    {
-        String introspect(String endpoint, String form, String clientId, String clientSecret) throws IOException;
-    }
+    private static final String REFRESH_TOKEN_PURPOSE = "refresh_token";
 
     /**
      * The sender constraint proven by the current request.
      *
-     * @param dpopJwkThumbprint       jkt of the DPoP proof, or null when there is none
-     * @param certificateThumbprint   x5t#S256 of the client certificate, or null when there is none
+     * @param dpopJwkThumbprint     jkt of the DPoP proof, or null when there is none
+     * @param certificateThumbprint x5t#S256 of the client certificate, or null when there is none
      */
     public record Proof(@Nullable String dpopJwkThumbprint, @Nullable String certificateThumbprint)
     {
     }
 
-    private final String _clientId;
-    private final String _clientSecret;
-    private final Introspector _introspector;
+    private final Clock _clock;
 
-    public RefreshTokenValidator(String clientId, String clientSecret, Introspector introspector)
+    public RefreshTokenValidator(Clock clock)
     {
-        _clientId = clientId;
-        _clientSecret = clientSecret;
-        _introspector = introspector;
+        _clock = clock;
     }
 
     /**
-     * @param refreshToken          the subject_token value
-     * @param clientId              the client_id of the authenticated client
-     * @param proof                 the sender constraint of the current request
-     * @param introspectionEndpoint the introspection endpoint of this server
+     * @param refreshToken the subject_token value
+     * @param clientId     the client_id of the authenticated client
+     * @param proof        the sender constraint of the current request
+     * @param introspecter the refresh token introspecter of the token profile
      * @throws IdJagException invalid_request when the token is not an active refresh token of the client
-     * @throws IOException    when introspection fails
      */
-    public SubjectInfo validate(String refreshToken,
-                                String clientId,
-                                Proof proof,
-                                String introspectionEndpoint) throws IOException
+    public SubjectInfo validate(String refreshToken, String clientId, Proof proof,
+                                RefreshTokenIntrospecter introspecter)
     {
-        String form = "token=" + URLEncoder.encode(refreshToken, StandardCharsets.UTF_8)
-                + "&token_type_hint=" + REFRESH_TOKEN;
+        RefreshTokenAttributes token = introspecter.introspect(refreshToken).orElseThrow(() ->
+                IdJagException.invalidRequest("The subject_token is expired, revoked or unknown"));
 
-        Map<String, Object> response = ProviderMetadata.parseObject(
-                _introspector.introspect(introspectionEndpoint, form, _clientId, _clientSecret),
-                introspectionEndpoint);
-
-        return check(response, clientId, proof);
+        return check(token, clientId, proof);
     }
 
-    static SubjectInfo check(Map<String, Object> response, String clientId, Proof proof)
+    SubjectInfo check(RefreshTokenAttributes token, String clientId, Proof proof)
     {
-        if (!Boolean.TRUE.equals(response.get("active")))
+        @Nullable Instant expires = token.getExpires();
+
+        if (expires == null || !_clock.instant().isBefore(expires))
         {
             throw IdJagException.invalidRequest("The subject_token is expired, revoked or unknown");
         }
 
-        // The token_type_hint is only a hint. An access token would introspect as active too, and access tokens
-        // must not be accepted in place of an identity assertion or refresh token.
-        if (!REFRESH_TOKEN.equals(response.get("token_type")) && !REFRESH_TOKEN.equals(response.get("purpose")))
+        // Defense in depth: the introspecter only finds refresh tokens, but an access token must never be accepted
+        // in place of an identity assertion or refresh token.
+        if (!REFRESH_TOKEN_PURPOSE.equals(token.getPurpose()))
         {
-            _logger.debug("subject_token introspected as token_type={}, purpose={}",
-                    response.get("token_type"), response.get("purpose"));
+            _logger.debug("subject_token introspected with purpose {}", token.getPurpose());
             throw IdJagException.invalidRequest("The subject_token is not a refresh token");
         }
 
-        if (!clientId.equals(response.get("client_id")))
+        // The Curity Identity Server issues a refresh token with the client it was issued to as its only audience.
+        if (!List.of(clientId).equals(token.getAudience()))
         {
             _logger.info("Client {} presented a refresh token issued to another client", clientId);
             throw IdJagException.invalidRequest("The subject_token was not issued to this client");
         }
 
-        if (!(response.get("sub") instanceof String subject) || subject.isBlank())
+        @Nullable String subject = token.getSubject();
+        @Nullable String issuer = token.getIssuer();
+
+        if (subject == null || subject.isBlank() || issuer == null || issuer.isBlank())
         {
             throw IdJagException.invalidRequest("The subject_token has no subject");
         }
 
-        checkConfirmation(response.get("cnf"), proof);
+        checkConfirmation(token.getConfirmationAttributes(), proof);
 
-        return SubjectInfo.fromClaims(subject, response);
+        return SubjectInfo.fromClaims(issuer, subject, token.asMap());
     }
 
-    private static void checkConfirmation(@Nullable Object cnf, Proof proof)
+    private static void checkConfirmation(@Nullable ConfirmationAttributes cnf, Proof proof)
     {
-        if (!(cnf instanceof Map<?, ?> confirmation))
+        if (cnf == null)
         {
             return;
         }
 
-        if (confirmation.get("jkt") instanceof String jkt && !jkt.equals(proof.dpopJwkThumbprint()))
+        @Nullable String jkt = cnf.getJkt();
+        @Nullable String x5t = cnf.getX5t();
+
+        if (jkt != null && !jkt.equals(proof.dpopJwkThumbprint()))
         {
             throw IdJagException.invalidRequest(
                     "The subject_token is bound to a DPoP key that the request does not prove possession of");
         }
 
-        if (confirmation.get("x5t#S256") instanceof String x5t && !x5t.equals(proof.certificateThumbprint()))
+        if (x5t != null && !x5t.equals(proof.certificateThumbprint()))
         {
             throw IdJagException.invalidRequest(
                     "The subject_token is bound to a client certificate that the request was not made with");

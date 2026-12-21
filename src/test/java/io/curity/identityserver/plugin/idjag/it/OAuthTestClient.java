@@ -223,6 +223,16 @@ final class OAuthTestClient
         return post("/oauth/v2/oauth-introspect", clientId, secret, Map.of("token", List.of(token)), Map.of());
     }
 
+    /**
+     * Revokes a token (RFC 7009) as the given client.
+     */
+    Response revoke(String clientId, String secret, String token, String tokenTypeHint)
+            throws IOException, InterruptedException
+    {
+        return post("/oauth/v2/oauth-revoke", clientId, secret,
+                Map.of("token", List.of(token), "token_type_hint", List.of(tokenTypeHint)), Map.of());
+    }
+
     private Response post(String path, String clientId, String secret, Map<String, List<String>> parameters,
                           Map<String, String> headers) throws IOException, InterruptedException
     {

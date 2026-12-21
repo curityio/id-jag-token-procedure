@@ -1,13 +1,17 @@
 package io.curity.identityserver.plugin.idjag;
 
 import org.jose4j.jwk.RsaJsonWebKey;
-import org.jose4j.jwt.JwtClaims;
-import org.jose4j.jwt.NumericDate;
 import org.junit.jupiter.api.Test;
+import se.curity.identityserver.sdk.attribute.token.IdTokenAttributes;
+import se.curity.identityserver.sdk.service.introspecter.IdTokenIntrospecter;
 
-import java.io.IOException;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -18,188 +22,168 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class IdTokenValidatorTest
 {
     private static final String CLIENT = "client-a";
+    private static final Instant NOW = Instant.parse("2026-12-10T12:00:00Z");
 
     private final RsaJsonWebKey _key = Keys.rsa("key-1");
-    private final IdTokenValidator _validator = new IdTokenValidator(0, true);
+    private final IdTokenValidator _validator = new IdTokenValidator(Clock.fixed(NOW, ZoneOffset.UTC));
+    private final AtomicInteger _introspections = new AtomicInteger();
 
-    private ProviderMetadata.Snapshot _current = Keys.snapshot(_key);
-    private ProviderMetadata.Snapshot _refreshed = _current;
-    private final AtomicInteger _refreshes = new AtomicInteger();
+    // What the introspecter of the token profile returns for a valid token, shaped like the attributes the Curity
+    // Identity Server produces.
+    private Map<String, Object> _attributes = attributes(attributes -> { });
 
-    private final IdTokenValidator.KeySource _keys = new IdTokenValidator.KeySource()
-    {
-        @Override
-        public ProviderMetadata.Snapshot current()
-        {
-            return _current;
-        }
-
-        @Override
-        public ProviderMetadata.Snapshot refreshed()
-        {
-            _refreshes.incrementAndGet();
-            return _refreshed;
-        }
+    private final IdTokenIntrospecter _introspecter = token -> {
+        _introspections.incrementAndGet();
+        return Optional.ofNullable(_attributes).map(IdTokenAttributes::fromMap);
     };
 
     @Test
-    void acceptsIdTokenOfClient() throws IOException
+    void acceptsIdTokenOfClient()
     {
-        SubjectInfo subject = _validator.validate(idToken(Map.of(), claims -> {
-            claims.setClaim("auth_time", 1_700_000_000L);
-            claims.setClaim("acr", "urn:se:curity:authentication:html-form:pw");
-            claims.setStringListClaim("amr", "pwd");
-            claims.setClaim("email", "alice@example.com");
-            claims.setClaim("purpose", "id");
-        }), CLIENT, _keys);
+        _attributes = attributes(attributes -> {
+            attributes.put("auth_time", 1_700_000_000L);
+            attributes.put("acr", "urn:se:curity:authentication:html-form:pw");
+            attributes.put("amr", "pwd");
+            attributes.put("email", "alice@example.com");
+        });
 
+        SubjectInfo subject = _validator.validate(jwt(Map.of()), CLIENT, _introspecter);
+
+        assertEquals(Keys.ISSUER, subject.issuer());
         assertEquals("alice", subject.subject());
         assertEquals("alice@example.com", subject.email());
         assertEquals(1_700_000_000L, subject.authenticationClaims().get("auth_time"));
         assertEquals("urn:se:curity:authentication:html-form:pw", subject.authenticationClaims().get("acr"));
         assertEquals(List.of("pwd"), subject.authenticationClaims().get("amr"));
-        assertEquals(0, _refreshes.get());
+    }
+
+    @Test
+    void rejectsTokenTheIntrospecterDoesNotAccept()
+    {
+        // Wrong signature, other issuer or expired: the introspecter returns nothing.
+        _attributes = null;
+
+        assertRejected(jwt(Map.of()), "The subject_token is not a valid ID token");
     }
 
     @Test
     void rejectsIdTokenOfOtherClient()
     {
-        assertRejected(idToken(Map.of(), claims -> claims.setAudience("client-b")), "Audience validation failed");
+        _attributes = attributes(attributes -> {
+            attributes.put("aud", "client-b");
+            attributes.put("azp", "client-b");
+        });
+
+        assertRejected(jwt(Map.of()), "Audience validation failed");
     }
 
     @Test
     void rejectsSeveralAudiencesWithoutMatchingAzp()
     {
-        assertRejected(idToken(Map.of(), claims -> claims.setAudience(CLIENT, "client-b")),
-                "Audience validation failed");
-        assertRejected(idToken(Map.of(), claims -> {
-            claims.setAudience(CLIENT, "client-b");
-            claims.setClaim("azp", "client-b");
-        }), "Audience validation failed");
+        _attributes = attributes(attributes -> {
+            attributes.put("aud", List.of(CLIENT, "client-b"));
+            attributes.remove("azp");
+        });
+        assertRejected(jwt(Map.of()), "Audience validation failed");
+
+        _attributes = attributes(attributes -> {
+            attributes.put("aud", List.of(CLIENT, "client-b"));
+            attributes.put("azp", "client-b");
+        });
+        assertRejected(jwt(Map.of()), "Audience validation failed");
+    }
+
+    @Test
+    void acceptsSeveralAudiencesWithMatchingAzp()
+    {
+        _attributes = attributes(attributes -> attributes.put("aud", List.of(CLIENT, "client-b")));
+
+        assertEquals("alice", _validator.validate(jwt(Map.of()), CLIENT, _introspecter).subject());
+    }
+
+    @Test
+    void rejectsOtherJwtTypesWithoutIntrospecting()
+    {
+        assertRejected(jwt(Map.of("typ", "at+jwt")), "The subject_token is not an ID token");
+        assertRejected(jwt(Map.of("typ", IdJagSigner.TYPE)), "The subject_token is not an ID token");
+        assertEquals(0, _introspections.get());
+    }
+
+    @Test
+    void acceptsPlainJwtType()
+    {
+        assertEquals("alice", _validator.validate(jwt(Map.of("typ", "JWT")), CLIENT, _introspecter).subject());
     }
 
     @Test
     void rejectsAccessTokenSignedWithSameKey()
     {
-        assertRejected(idToken(Map.of("typ", "at+jwt"), claims -> { }), "The subject_token is not an ID token");
-        assertRejected(idToken(Map.of(), claims -> claims.setClaim("purpose", "access_token")),
-                "The subject_token is not an ID token");
-    }
+        _attributes = attributes(attributes -> attributes.put("purpose", "access_token"));
 
-    @Test
-    void rejectsIdJag()
-    {
-        assertRejected(idToken(Map.of("typ", IdJagSigner.TYPE), claims -> { }),
-                "The subject_token is not an ID token");
+        assertRejected(jwt(Map.of()), "The subject_token is not an ID token");
     }
 
     @Test
     void rejectsExpiredToken()
     {
-        assertRejected(idToken(Map.of(), claims -> claims.setExpirationTimeMinutesInTheFuture(-5)),
-                "The subject_token has expired");
+        _attributes = attributes(attributes -> attributes.put("exp", NOW.getEpochSecond()));
+
+        assertRejected(jwt(Map.of()), "The subject_token has expired");
     }
 
     @Test
-    void rejectsOtherIssuer()
-    {
-        assertRejected(idToken(Map.of(), claims -> claims.setIssuer("https://evil.example.com")),
-                "The subject_token is not a valid ID token");
-    }
-
-    @Test
-    void rejectsTokenSignedWithUnpublishedKey()
-    {
-        RsaJsonWebKey other = Keys.rsa("key-1");
-
-        String token = Keys.sign(other, Map.of(), this::validClaims);
-
-        assertRejected(token, "The subject_token is not a valid ID token");
-    }
-
-    @Test
-    void rejectsGarbage()
+    void rejectsGarbageAndEncryptedTokens()
     {
         assertRejected("not-a-jwt", "The subject_token is not a valid ID token");
+        assertRejected("eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.a.b.c.d",
+                "The subject_token is not a valid ID token");
+        assertEquals(0, _introspections.get());
     }
 
     @Test
-    void refreshesKeysOnUnknownKid() throws IOException
+    void ignoresBlankOptionalClaims()
     {
-        RsaJsonWebKey rotated = Keys.rsa("key-2");
-        _refreshed = Keys.snapshot(_key, rotated);
+        _attributes = attributes(attributes -> {
+            attributes.put("amr", "");
+            attributes.put("acr", " ");
+            attributes.put("email", "");
+        });
 
-        String token = Keys.sign(rotated, Map.of(), this::validClaims);
-
-        assertEquals("alice", _validator.validate(token, CLIENT, _keys).subject());
-        assertEquals(1, _refreshes.get());
-    }
-
-    @Test
-    void acceptsSingleAmrStringAsIssuedByCurity() throws IOException
-    {
-        SubjectInfo subject = _validator.validate(idToken(Map.of(), claims ->
-                claims.setClaim("amr", "urn:se:curity:authentication:username:username")), CLIENT, _keys);
-
-        assertEquals(List.of("urn:se:curity:authentication:username:username"),
-                subject.authenticationClaims().get("amr"));
-    }
-
-    @Test
-    void ignoresMalformedOptionalClaims() throws IOException
-    {
-        SubjectInfo subject = _validator.validate(idToken(Map.of(), claims -> {
-            claims.setClaim("amr", List.of(1, 2));
-            claims.setClaim("acr", 5);
-            claims.setClaim("email", "");
-        }), CLIENT, _keys);
+        SubjectInfo subject = _validator.validate(jwt(Map.of()), CLIENT, _introspecter);
 
         assertNull(subject.email());
         assertNull(subject.authenticationClaims().get("amr"));
         assertNull(subject.authenticationClaims().get("acr"));
+        assertEquals(NOW.getEpochSecond() - 60, subject.authenticationClaims().get("auth_time"));
     }
 
-    @Test
-    void rejectsTokenWithoutPurpose()
+    // Only the header of the JWT is read by the validator; the claims come from the introspecter.
+    private String jwt(Map<String, String> headers)
     {
-        assertRejected(idToken(Map.of(), claims -> claims.unsetClaim("purpose")),
-                "The subject_token is not an ID token");
+        return Keys.sign(_key, headers, claims -> claims.setSubject("alice"));
     }
 
-    @Test
-    void acceptsTokenWithoutPurposeWhenNotRequired() throws IOException
+    private static Map<String, Object> attributes(Consumer<Map<String, Object>> customize)
     {
-        IdTokenValidator lenient = new IdTokenValidator(0, false);
-
-        assertEquals("alice", lenient.validate(
-                idToken(Map.of(), claims -> claims.unsetClaim("purpose")), CLIENT, _keys).subject());
-
-        IdJagException e = assertThrows(IdJagException.class, () -> lenient.validate(
-                idToken(Map.of(), claims -> claims.setClaim("purpose", "access_token")), CLIENT, _keys));
-        assertEquals("The subject_token is not an ID token", e.getDescription());
-    }
-
-    private String idToken(Map<String, String> headers, Consumer<JwtClaims> customize)
-    {
-        return Keys.sign(_key, headers, claims -> {
-            validClaims(claims);
-            customize.accept(claims);
-        });
-    }
-
-    private void validClaims(JwtClaims claims)
-    {
-        claims.setIssuer(Keys.ISSUER);
-        claims.setSubject("alice");
-        claims.setAudience(CLIENT);
-        claims.setIssuedAtToNow();
-        claims.setClaim("purpose", "id");
-        claims.setExpirationTime(NumericDate.fromSeconds(NumericDate.now().getValue() + 300));
+        Map<String, Object> attributes = new HashMap<>();
+        attributes.put("jti", "id-token-1");
+        attributes.put("iss", Keys.ISSUER);
+        attributes.put("sub", "alice");
+        attributes.put("aud", CLIENT);
+        attributes.put("azp", CLIENT);
+        attributes.put("iat", NOW.getEpochSecond());
+        attributes.put("nbf", NOW.getEpochSecond());
+        attributes.put("auth_time", NOW.getEpochSecond() - 60);
+        attributes.put("exp", NOW.getEpochSecond() + 300);
+        attributes.put("purpose", "id");
+        customize.accept(attributes);
+        return attributes;
     }
 
     private void assertRejected(String token, String description)
     {
-        IdJagException e = assertThrows(IdJagException.class, () -> _validator.validate(token, CLIENT, _keys));
+        IdJagException e = assertThrows(IdJagException.class,
+                () -> _validator.validate(token, CLIENT, _introspecter));
         assertEquals(IdJagException.Error.INVALID_REQUEST, e.getError());
         assertEquals(description, e.getDescription());
     }
