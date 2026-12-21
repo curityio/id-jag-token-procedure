@@ -1,6 +1,5 @@
 package io.curity.identityserver.plugin.idjag;
 
-import org.jose4j.jwk.JsonWebKeySet;
 import org.jose4j.jwk.PublicJsonWebKey;
 import org.jose4j.jwk.RsaJsonWebKey;
 import org.jose4j.jwk.RsaJwkGenerator;
@@ -32,26 +31,6 @@ final class Keys
         {
             throw new IllegalStateException(e);
         }
-    }
-
-    static ProviderMetadata.Snapshot snapshot(PublicJsonWebKey... keys)
-    {
-        JsonWebKeySet jwks = new JsonWebKeySet();
-
-        for (PublicJsonWebKey key : keys)
-        {
-            try
-            {
-                jwks.addJsonWebKey(PublicJsonWebKey.Factory.newPublicJwk(key.getPublicKey()));
-                jwks.getJsonWebKeys().getLast().setKeyId(key.getKeyId());
-            }
-            catch (JoseException e)
-            {
-                throw new IllegalStateException(e);
-            }
-        }
-
-        return new ProviderMetadata.Snapshot(ISSUER, ISSUER + "/jwks", ISSUER + "/introspect", false, jwks);
     }
 
     static String sign(PublicJsonWebKey key, Map<String, String> headers, Consumer<JwtClaims> claims)

@@ -1,133 +1,128 @@
 package io.curity.identityserver.plugin.idjag;
 
 import org.junit.jupiter.api.Test;
+import se.curity.identityserver.sdk.attribute.token.RefreshTokenAttributes;
+import se.curity.identityserver.sdk.service.introspecter.RefreshTokenIntrospecter;
 
-import java.io.IOException;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RefreshTokenValidatorTest
 {
+    private static final String CLIENT = "client-a";
+    private static final Instant NOW = Instant.parse("2026-12-10T12:00:00Z");
     private static final RefreshTokenValidator.Proof NO_PROOF = new RefreshTokenValidator.Proof(null, null);
+
+    private final RefreshTokenValidator _validator = new RefreshTokenValidator(Clock.fixed(NOW, ZoneOffset.UTC));
 
     @Test
     void acceptsActiveRefreshTokenOfClient()
     {
-        SubjectInfo subject = RefreshTokenValidator.check(response(), "client-a", NO_PROOF);
+        Map<String, Object> attributes = attributes();
+        attributes.put("amr", List.of("pwd"));
+
+        SubjectInfo subject = validate(attributes, NO_PROOF);
 
         assertEquals("alice", subject.subject());
+        assertEquals(Keys.ISSUER, subject.issuer());
+        assertEquals(List.of("pwd"), subject.authenticationClaims().get("amr"));
     }
 
     @Test
-    void acceptsCurityIntrospectionResponse()
+    void rejectsTokenTheIntrospecterDoesNotFind()
     {
-        // The Curity Identity Server reports refresh tokens as token_type bearer with purpose refresh_token.
-        Map<String, Object> response = response();
-        response.put("token_type", "bearer");
-        response.put("purpose", "refresh_token");
-
-        assertEquals("alice", RefreshTokenValidator.check(response, "client-a", NO_PROOF).subject());
+        // Unknown, revoked or expired: the introspecter returns nothing.
+        assertRejected(null, NO_PROOF, "The subject_token is expired, revoked or unknown");
     }
 
     @Test
-    void rejectsInactiveToken()
+    void rejectsExpiredToken()
     {
-        assertRejected(Map.of("active", false), NO_PROOF, "The subject_token is expired, revoked or unknown");
+        Map<String, Object> attributes = attributes();
+        attributes.put("exp", NOW.getEpochSecond());
+
+        assertRejected(attributes, NO_PROOF, "The subject_token is expired, revoked or unknown");
     }
 
     @Test
-    void rejectsAccessToken()
+    void rejectsOtherPurpose()
     {
-        Map<String, Object> response = response();
-        response.put("token_type", "bearer");
-        response.put("purpose", "access_token");
+        Map<String, Object> attributes = attributes();
+        attributes.put("purpose", "access_token");
 
-        assertRejected(response, NO_PROOF, "The subject_token is not a refresh token");
+        assertRejected(attributes, NO_PROOF, "The subject_token is not a refresh token");
     }
 
     @Test
     void rejectsTokenOfOtherClient()
     {
-        Map<String, Object> response = response();
-        response.put("client_id", "client-b");
+        Map<String, Object> attributes = attributes();
+        attributes.put("aud", "client-b");
+        assertRejected(attributes, NO_PROOF, "The subject_token was not issued to this client");
 
-        assertRejected(response, NO_PROOF, "The subject_token was not issued to this client");
+        attributes.put("aud", List.of("client-b", CLIENT));
+        assertRejected(attributes, NO_PROOF, "The subject_token was not issued to this client");
     }
 
     @Test
     void enforcesDPoPBinding()
     {
-        Map<String, Object> response = response();
-        response.put("cnf", Map.of("jkt", "abc"));
+        Map<String, Object> attributes = attributes();
+        attributes.put("cnf", Map.of("jkt", "abc"));
 
-        assertRejected(response, NO_PROOF,
+        assertRejected(attributes, NO_PROOF,
                 "The subject_token is bound to a DPoP key that the request does not prove possession of");
-        assertEquals("alice", RefreshTokenValidator.check(response, "client-a",
-                new RefreshTokenValidator.Proof("abc", null)).subject());
+        assertEquals("alice", validate(attributes, new RefreshTokenValidator.Proof("abc", null)).subject());
     }
 
     @Test
     void enforcesCertificateBinding()
     {
-        Map<String, Object> response = response();
-        response.put("cnf", Map.of("x5t#S256", "xyz"));
+        Map<String, Object> attributes = attributes();
+        attributes.put("cnf", Map.of("x5t#S256", "xyz"));
 
-        assertRejected(response, new RefreshTokenValidator.Proof(null, "other"),
+        assertRejected(attributes, new RefreshTokenValidator.Proof(null, "other"),
                 "The subject_token is bound to a client certificate that the request was not made with");
-        assertEquals("alice", RefreshTokenValidator.check(response, "client-a",
-                new RefreshTokenValidator.Proof(null, "xyz")).subject());
+        assertEquals("alice", validate(attributes, new RefreshTokenValidator.Proof(null, "xyz")).subject());
     }
 
-    @Test
-    void introspectsWithEncodedTokenAndHint() throws IOException
+    // Shaped like what the refresh token introspecter of the Curity Identity Server returns.
+    private static Map<String, Object> attributes()
     {
-        AtomicReference<String> form = new AtomicReference<>();
-
-        var validator = new RefreshTokenValidator("introspector", "secret", (endpoint, body, id, secret) -> {
-            form.set(body);
-            assertEquals("introspector", id);
-            assertEquals("secret", secret);
-            return """
-                    {"active":true,"token_type":"refresh_token","client_id":"client-a","sub":"alice",
-                     "amr":["pwd"]}""";
-        });
-
-        SubjectInfo subject = validator.validate("a+b/c=", "client-a", NO_PROOF, "https://idp/introspect");
-
-        assertEquals("token=a%2Bb%2Fc%3D&token_type_hint=refresh_token", form.get());
-        assertEquals(List.of("pwd"), subject.authenticationClaims().get("amr"));
+        Map<String, Object> attributes = new HashMap<>();
+        attributes.put("iss", Keys.ISSUER);
+        attributes.put("sub", "alice");
+        attributes.put("aud", CLIENT);
+        attributes.put("purpose", "refresh_token");
+        attributes.put("delegationId", "d-1");
+        attributes.put("scope", "openid offline_access");
+        attributes.put("iat", NOW.getEpochSecond());
+        attributes.put("nbf", NOW.getEpochSecond());
+        attributes.put("exp", NOW.getEpochSecond() + 3600);
+        return attributes;
     }
 
-    @Test
-    void reportsUnparsableIntrospectionResponse()
+    private SubjectInfo validate(Map<String, Object> attributes, RefreshTokenValidator.Proof proof)
     {
-        var validator = new RefreshTokenValidator("i", "s", (endpoint, body, id, secret) -> "<html>");
+        RefreshTokenIntrospecter introspecter =
+                token -> Optional.ofNullable(attributes).map(RefreshTokenAttributes::fromMap);
 
-        assertThrows(IOException.class, () -> validator.validate("t", "client-a", NO_PROOF, "https://idp/i"));
+        return _validator.validate("token", CLIENT, proof, introspecter);
     }
 
-    private static Map<String, Object> response()
+    private void assertRejected(Map<String, Object> attributes, RefreshTokenValidator.Proof proof,
+                                String description)
     {
-        Map<String, Object> response = new HashMap<>();
-        response.put("active", true);
-        response.put("token_type", "refresh_token");
-        response.put("client_id", "client-a");
-        response.put("sub", "alice");
-        return response;
-    }
-
-    private static void assertRejected(Map<String, Object> response, RefreshTokenValidator.Proof proof,
-                                       String description)
-    {
-        IdJagException e = assertThrows(IdJagException.class,
-                () -> RefreshTokenValidator.check(response, "client-a", proof));
+        IdJagException e = assertThrows(IdJagException.class, () -> validate(attributes, proof));
         assertEquals(IdJagException.Error.INVALID_REQUEST, e.getError());
-        assertTrue(e.getDescription().equals(description), e.getDescription());
+        assertEquals(description, e.getDescription());
     }
 }

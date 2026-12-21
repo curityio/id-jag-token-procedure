@@ -458,6 +458,27 @@ class IdJagIssuanceIT
         }
 
         @Test
+        @DisplayName("rejects a revoked refresh token")
+        void revokedRefreshToken() throws Exception
+        {
+            OAuthTestClient.Tokens tokens = _client.login(CLIENT, CLIENT_SECRET,
+                    "http://client.example.com/callback", "dave", "openid offline_access");
+            Map<String, List<String>> request = Map.of(
+                    "audience", List.of(OPEN_RAS),
+                    "subject_token", List.of(tokens.refreshToken()),
+                    "subject_token_type", List.of(REFRESH_TOKEN_TYPE));
+
+            OAuthTestClient.Response beforeRevocation = exchange(CLIENT, CLIENT_SECRET, request);
+            assertEquals(200, beforeRevocation.status(), beforeRevocation.body().toString());
+
+            OAuthTestClient.Response revocation = _client.revoke(CLIENT, CLIENT_SECRET, tokens.refreshToken(),
+                    "refresh_token");
+            assertEquals(200, revocation.status(), String.valueOf(revocation.body()));
+
+            assertError("invalid_request", exchange(CLIENT, CLIENT_SECRET, request));
+        }
+
+        @Test
         @DisplayName("rejects a SAML assertion, which is not supported")
         void samlAssertion() throws Exception
         {
